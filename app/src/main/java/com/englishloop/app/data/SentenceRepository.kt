@@ -1,0 +1,78 @@
+package com.englishloop.app.data
+
+import android.content.Context
+import com.englishloop.app.model.SentenceItem
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Persists user sentences locally in SharedPreferences as JSON.
+ * Keeps zero external dependencies while remaining easy to swap for Room later.
+ */
+class SentenceRepository(context: Context) {
+
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun loadSentences(): List<SentenceItem> {
+        val raw = prefs.getString(KEY_SENTENCES, null)
+        if (raw == null) {
+            val defaults = defaultStarterSentences()
+            saveSentences(defaults)
+            return defaults
+        }
+        return parseJson(raw)
+    }
+
+    fun saveSentences(items: List<SentenceItem>) {
+        val array = JSONArray()
+        items.forEach { item ->
+            val obj = JSONObject().apply {
+                put("id", item.id)
+                put("englishText", item.englishText)
+                put("meaningText", item.meaningText)
+                put("practicedCount", item.practicedCount)
+                put("createdAt", item.createdAt)
+            }
+            array.put(obj)
+        }
+        prefs.edit().putString(KEY_SENTENCES, array.toString()).apply()
+    }
+
+    private fun parseJson(raw: String): List<SentenceItem> {
+        val result = mutableListOf<SentenceItem>()
+        val array = JSONArray(raw)
+        for (i in 0 until array.length()) {
+            val obj = array.getJSONObject(i)
+            result.add(
+                SentenceItem(
+                    id = obj.getString("id"),
+                    englishText = obj.getString("englishText"),
+                    meaningText = obj.optString("meaningText", ""),
+                    practicedCount = obj.optInt("practicedCount", 0),
+                    createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                )
+            )
+        }
+        return result
+    }
+
+    private fun defaultStarterSentences(): List<SentenceItem> = listOf(
+        SentenceItem(
+            englishText = "Could you please repeat that a little slower?",
+            meaningText = "Kya aap kripya ise thoda dheere dohra sakte hain?"
+        ),
+        SentenceItem(
+            englishText = "I am working on improving my English every day.",
+            meaningText = "Main roz apni English sudharne par kaam kar raha hoon."
+        ),
+        SentenceItem(
+            englishText = "That makes complete sense, thank you for explaining.",
+            meaningText = "Yeh bilkul samajh aata hai, samjhane ke liye shukriya."
+        )
+    )
+
+    companion object {
+        private const val PREFS_NAME = "english_loop_prefs"
+        private const val KEY_SENTENCES = "saved_sentences"
+    }
+}

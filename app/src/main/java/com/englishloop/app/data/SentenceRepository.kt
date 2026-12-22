@@ -56,6 +56,30 @@ class SentenceRepository(context: Context) {
         return result
     }
 
+    fun getSelectedVoiceName(): String? = prefs.getString(KEY_SELECTED_VOICE, null)
+
+    fun saveSelectedVoiceName(voiceName: String) {
+        prefs.edit().putString(KEY_SELECTED_VOICE, voiceName).apply()
+    }
+
+    fun getRepeatCount(): Int = prefs.getInt(KEY_REPEAT_COUNT, 5)
+
+    fun saveRepeatCount(count: Int) {
+        prefs.edit().putInt(KEY_REPEAT_COUNT, count).apply()
+    }
+
+    fun getGapSeconds(): Int = prefs.getInt(KEY_GAP_SECONDS, 2)
+
+    fun saveGapSeconds(seconds: Int) {
+        prefs.edit().putInt(KEY_GAP_SECONDS, seconds).apply()
+    }
+
+    fun getSpeechRate(): Float = prefs.getFloat(KEY_SPEECH_RATE, 1.0f)
+
+    fun saveSpeechRate(rate: Float) {
+        prefs.edit().putFloat(KEY_SPEECH_RATE, rate).apply()
+    }
+
     private fun defaultStarterSentences(): List<SentenceItem> = listOf(
         SentenceItem(
             englishText = "Could you please repeat that a little slower?",
@@ -74,5 +98,9 @@ class SentenceRepository(context: Context) {
     companion object {
         private const val PREFS_NAME = "english_loop_prefs"
         private const val KEY_SENTENCES = "saved_sentences"
+        private const val KEY_SELECTED_VOICE = "selected_voice_name"
+        private const val KEY_REPEAT_COUNT = "repeat_count"
+        private const val KEY_GAP_SECONDS = "gap_seconds"
+        private const val KEY_SPEECH_RATE = "speech_rate"
     }
 }

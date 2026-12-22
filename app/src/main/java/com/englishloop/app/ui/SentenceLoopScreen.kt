@@ -2,6 +2,7 @@ package com.englishloop.app.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,11 +36,15 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -56,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import com.englishloop.app.model.SentenceItem
 import com.englishloop.app.tts.LoopPlaybackState
 import com.englishloop.app.tts.SentenceLoopPlayer
+import com.englishloop.app.tts.VoiceOption
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -69,9 +76,13 @@ fun SentenceLoopScreen(
     onStop: () -> Unit,
     onRepeatCountChange: (Int) -> Unit,
     onGapSecondsChange: (Int) -> Unit,
-    onSpeechRateChange: (Float) -> Unit
+    onSpeechRateChange: (Float) -> Unit,
+    onSelectVoice: (String) -> Unit,
+    onPreviewVoice: (String) -> Unit,
+    onOpenVoiceSettings: () -> Unit
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
+    var showVoiceDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -167,7 +178,8 @@ fun SentenceLoopScreen(
                     playbackState = playbackState,
                     onRepeatCountChange = onRepeatCountChange,
                     onGapSecondsChange = onGapSecondsChange,
-                    onSpeechRateChange = onSpeechRateChange
+                    onSpeechRateChange = onSpeechRateChange,
+                    onOpenVoicePicker = { showVoiceDialog = true }
                 )
             }
 
@@ -237,6 +249,21 @@ fun SentenceLoopScreen(
             }
         )
     }
+
+    if (showVoiceDialog) {
+        VoicePickerDialog(
+            voices = playbackState.availableVoices,
+            selectedVoiceName = playbackState.selectedVoiceName,
+            isUsingGoogleEngine = playbackState.isUsingGoogleEngine,
+            onSelectVoice = { name ->
+                onSelectVoice(name)
+                showVoiceDialog = false
+            },
+            onPreviewVoice = onPreviewVoice,
+            onOpenVoiceSettings = onOpenVoiceSettings,
+            onDismiss = { showVoiceDialog = false }
+        )
+    }
 }
 
 @Composable
@@ -297,7 +324,8 @@ private fun LoopSettingsCard(
     playbackState: LoopPlaybackState,
     onRepeatCountChange: (Int) -> Unit,
     onGapSecondsChange: (Int) -> Unit,
-    onSpeechRateChange: (Float) -> Unit
+    onSpeechRateChange: (Float) -> Unit,
+    onOpenVoicePicker: () -> Unit
 ) {
     val repeatOptions = listOf(
         3 to "3x",
@@ -308,8 +336,9 @@ private fun LoopSettingsCard(
     )
     val gapOptions = listOf(1, 2, 3, 5)
     val speedOptions = listOf(
-        0.7f to "0.7x Slow",
-        0.9f to "0.9x Normal",
+        0.75f to "0.75x Slow",
+        0.9f to "0.9x Clear",
+        1.0f to "1.0x Natural",
         1.15f to "1.15x Fast"
     )
 
@@ -319,6 +348,41 @@ private fun LoopSettingsCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (playbackState.isUsingGoogleEngine) {
+                            "Natural Voice (Google Speech)"
+                        } else {
+                            "Natural Voice"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = playbackState.selectedVoiceLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(
+                    onClick = onOpenVoicePicker,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text("Change")
+                }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+
             Text(
                 text = "Repeat Count",
                 style = MaterialTheme.typography.labelMedium,
@@ -497,3 +561,105 @@ private fun AddSentenceDialog(
         }
     )
 }
+
+@Composable
+private fun VoicePickerDialog(
+    voices: List<VoiceOption>,
+    selectedVoiceName: String?,
+    isUsingGoogleEngine: Boolean,
+    onSelectVoice: (String) -> Unit,
+    onPreviewVoice: (String) -> Unit,
+    onOpenVoiceSettings: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text("Choose Natural Voice")
+                Text(
+                    text = if (isUsingGoogleEngine) {
+                        "Tap play to test a voice. Online HD voices sound most human."
+                    } else {
+                        "Tap play to test available English voices."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        text = {
+            if (voices.isEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "No extra voices listed on this device yet.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = "Tap 'Download HD Voices' below to install Google Speech natural English voices.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(voices, key = { it.name }) { voice ->
+                        val isSelected = voice.name == selectedVoiceName
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectVoice(voice.name) }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = isSelected,
+                                    onClick = { onSelectVoice(voice.name) }
+                                )
+                                Text(
+                                    text = voice.displayName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = { onPreviewVoice(voice.name) }) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = "Test Voice",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Done")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onOpenVoiceSettings) {
+                Text("Download HD Voices")
+            }
+        }
+    )
+}
+

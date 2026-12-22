@@ -1,6 +1,11 @@
 package com.englishloop.app
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.os.Bundle
+import android.provider.Settings
+import android.speech.tts.TextToSpeech
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -29,6 +34,10 @@ class MainActivity : ComponentActivity() {
 
         loopPlayer = SentenceLoopPlayer(
             context = this,
+            initialRepeatCount = repository.getRepeatCount(),
+            initialGapSeconds = repository.getGapSeconds(),
+            initialSpeechRate = repository.getSpeechRate(),
+            preferredVoiceName = repository.getSelectedVoiceName(),
             onSentencePracticed = { practicedId ->
                 sentences = sentences.map { item ->
                     if (item.id == practicedId) {
@@ -74,16 +83,58 @@ class MainActivity : ComponentActivity() {
                     },
                     onRepeatCountChange = { count ->
                         loopPlayer.setRepeatCount(count)
+                        repository.saveRepeatCount(count)
                     },
                     onGapSecondsChange = { seconds ->
                         loopPlayer.setGapSeconds(seconds)
+                        repository.saveGapSeconds(seconds)
                     },
                     onSpeechRateChange = { rate ->
                         loopPlayer.setSpeechRate(rate)
+                        repository.saveSpeechRate(rate)
+                    },
+                    onSelectVoice = { voiceName ->
+                        loopPlayer.selectVoice(voiceName)
+                        repository.saveSelectedVoiceName(voiceName)
+                    },
+                    onPreviewVoice = { voiceName ->
+                        loopPlayer.previewVoice(voiceName)
+                        repository.saveSelectedVoiceName(voiceName)
+                    },
+                    onOpenVoiceSettings = {
+                        openTtsVoiceSettings()
                     }
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::loopPlayer.isInitialized) {
+            loopPlayer.refreshVoices()
+        }
+    }
+
+    private fun openTtsVoiceSettings() {
+        val candidates = listOf(
+            Intent("com.android.settings.TTS_SETTINGS"),
+            Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA),
+            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+        )
+        for (intent in candidates) {
+            try {
+                startActivity(intent)
+                return
+            } catch (_: ActivityNotFoundException) {
+                // Try next settings intent
+            }
+        }
+        Toast.makeText(
+            this,
+            "Open Phone Settings → Text-to-Speech to download HD English voices.",
+            Toast.LENGTH_LONG
+        ).show()
     }
 
     override fun onDestroy() {

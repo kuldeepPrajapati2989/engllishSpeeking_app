@@ -37,10 +37,11 @@ jobs:
       - name: Build Debug APK
         run: |
           set -o pipefail
-          if ! gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log; then
-            tail -n 50 build.log | while IFS= read -r line; do
-              echo "::error::$line"
-            done
+          if ! gradle assembleDebug --no-daemon 2>&1 | tee build.log; then
+            CAUSES=$(grep -E "^(e:|ERROR:|Caused by:|> )" build.log | head -n 15 | tr '\n' ' ')
+            SUMMARY=$(tail -n 25 build.log | tr '\n' ' ')
+            [ -n "$CAUSES" ] && echo "::error::$CAUSES"
+            echo "::error::$SUMMARY"
             exit 1
           fi
 

@@ -2,6 +2,7 @@ package com.englishloop.app
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
@@ -24,6 +25,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var repository: SentenceRepository
     private lateinit var loopPlayer: SentenceLoopPlayer
     private var sentences by mutableStateOf<List<SentenceItem>>(emptyList())
+    private var savedGeminiApiKey by mutableStateOf("")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -31,6 +33,7 @@ class MainActivity : ComponentActivity() {
 
         repository = SentenceRepository(this)
         sentences = repository.loadSentences()
+        savedGeminiApiKey = repository.getGeminiApiKey()
 
         loopPlayer = SentenceLoopPlayer(
             context = this,
@@ -38,6 +41,9 @@ class MainActivity : ComponentActivity() {
             initialGapSeconds = repository.getGapSeconds(),
             initialSpeechRate = repository.getSpeechRate(),
             preferredVoiceName = repository.getSelectedVoiceName(),
+            initialUseGeminiVoice = repository.getUseGeminiVoice(),
+            initialGeminiApiKey = savedGeminiApiKey,
+            initialGeminiVoiceName = repository.getGeminiVoiceName(),
             onSentencePracticed = { practicedId ->
                 sentences = sentences.map { item ->
                     if (item.id == practicedId) {
@@ -57,6 +63,7 @@ class MainActivity : ComponentActivity() {
                 SentenceLoopScreen(
                     sentences = sentences,
                     playbackState = playbackState,
+                    savedGeminiApiKey = savedGeminiApiKey,
                     onAddSentence = { english, meaning ->
                         val newItem = SentenceItem(
                             englishText = english,
@@ -103,6 +110,27 @@ class MainActivity : ComponentActivity() {
                     },
                     onOpenVoiceSettings = {
                         openTtsVoiceSettings()
+                    },
+                    onSaveGeminiConfig = { enabled, apiKey, voiceName ->
+                        val cleanKey = apiKey.trim()
+                        savedGeminiApiKey = cleanKey
+                        repository.saveUseGeminiVoice(enabled)
+                        repository.saveGeminiApiKey(cleanKey)
+                        repository.saveGeminiVoiceName(voiceName)
+                        loopPlayer.setGeminiConfig(enabled, cleanKey, voiceName)
+                    },
+                    onPreviewGeminiVoice = { voiceName, apiKey ->
+                        val cleanKey = apiKey.trim()
+                        if (cleanKey.isNotEmpty()) {
+                            savedGeminiApiKey = cleanKey
+                            repository.saveUseGeminiVoice(true)
+                            repository.saveGeminiApiKey(cleanKey)
+                            repository.saveGeminiVoiceName(voiceName)
+                        }
+                        loopPlayer.previewGeminiVoice(voiceName, cleanKey)
+                    },
+                    onGetGeminiApiKey = {
+                        openBrowserUrl("https://aistudio.google.com/apikey")
                     }
                 )
             }
@@ -113,6 +141,14 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         if (::loopPlayer.isInitialized) {
             loopPlayer.refreshVoices()
+        }
+    }
+
+    private fun openBrowserUrl(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "Visit $url to get a free Gemini API key.", Toast.LENGTH_LONG).show()
         }
     }
 

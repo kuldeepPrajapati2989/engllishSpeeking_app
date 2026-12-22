@@ -80,6 +80,24 @@ class SentenceRepository(context: Context) {
         prefs.edit().putFloat(KEY_SPEECH_RATE, rate).apply()
     }
 
+    fun getUseGeminiVoice(): Boolean = prefs.getBoolean(KEY_USE_GEMINI_VOICE, false)
+
+    fun saveUseGeminiVoice(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_USE_GEMINI_VOICE, enabled).apply()
+    }
+
+    fun getGeminiApiKey(): String = prefs.getString(KEY_GEMINI_API_KEY, "") ?: ""
+
+    fun saveGeminiApiKey(apiKey: String) {
+        prefs.edit().putString(KEY_GEMINI_API_KEY, apiKey.trim()).apply()
+    }
+
+    fun getGeminiVoiceName(): String = prefs.getString(KEY_GEMINI_VOICE_NAME, "Kore") ?: "Kore"
+
+    fun saveGeminiVoiceName(voiceName: String) {
+        prefs.edit().putString(KEY_GEMINI_VOICE_NAME, voiceName).apply()
+    }
+
     private fun defaultStarterSentences(): List<SentenceItem> = listOf(
         SentenceItem(
             englishText = "Could you please repeat that a little slower?",
@@ -102,5 +120,8 @@ class SentenceRepository(context: Context) {
         private const val KEY_REPEAT_COUNT = "repeat_count"
         private const val KEY_GAP_SECONDS = "gap_seconds"
         private const val KEY_SPEECH_RATE = "speech_rate"
+        private const val KEY_USE_GEMINI_VOICE = "use_gemini_voice"
+        private const val KEY_GEMINI_API_KEY = "gemini_api_key"
+        private const val KEY_GEMINI_VOICE_NAME = "gemini_voice_name"
     }
 }

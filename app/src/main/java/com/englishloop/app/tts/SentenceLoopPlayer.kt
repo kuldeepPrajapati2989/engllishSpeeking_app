@@ -3,6 +3,9 @@ package com.englishloop.app.tts
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.media.PlaybackParams
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
@@ -24,6 +27,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.File
 import java.util.Locale
 import java.util.UUID
 import kotlin.coroutines.resume
@@ -40,6 +44,7 @@ data class VoiceOption(
 data class LoopPlaybackState(
     val isTtsReady: Boolean = false,
     val isPlaying: Boolean = false,
+    val isLoadingAudio: Boolean = false,
     val isPlaylistMode: Boolean = false,
     val currentSentenceId: String? = null,
     val currentSentenceText: String = "",
@@ -51,12 +56,15 @@ data class LoopPlaybackState(
     val selectedVoiceName: String? = null,
     val selectedVoiceLabel: String = "Default English",
     val isUsingGoogleEngine: Boolean = false,
+    val useGeminiVoice: Boolean = false,
+    val hasGeminiApiKey: Boolean = false,
+    val geminiVoiceName: String = "Kore",
     val errorMessage: String? = null
 )
 
 /**
- * Wraps Android TextToSpeech, preferring Google's Neural/HD English voices
- * and automatically falling back to local offline voices if needed.
+ * Plays repeated sentences using either Gemini AI Speech Generation (with local WAV caching)
+ * or Android's built-in TextToSpeech (preferring Google's HD/Neural voices).
  */
 class SentenceLoopPlayer(
     context: Context,
@@ -64,23 +72,32 @@ class SentenceLoopPlayer(
     initialGapSeconds: Int = 2,
     initialSpeechRate: Float = 1.0f,
     private var preferredVoiceName: String? = null,
+    initialUseGeminiVoice: Boolean = false,
+    initialGeminiApiKey: String = "",
+    initialGeminiVoiceName: String = "Kore",
     private val onSentencePracticed: (String) -> Unit
 ) : TextToSpeech.OnInitListener {
 
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val geminiSynthesizer = GeminiVoiceSynthesizer(appContext)
 
     private var tts: TextToSpeech? = null
+    private var activeMediaPlayer: MediaPlayer? = null
     private var tryingGoogleEngine = false
     private var triedDefaultFallback = false
     private var loopJob: Job? = null
     private var voiceMap: Map<String, Voice> = emptyMap()
+    private var geminiApiKey: String = initialGeminiApiKey.trim()
 
     private val _state = MutableStateFlow(
         LoopPlaybackState(
             totalRepeats = initialRepeatCount,
             gapSeconds = initialGapSeconds,
-            speechRate = initialSpeechRate
+            speechRate = initialSpeechRate,
+            useGeminiVoice = initialUseGeminiVoice,
+            hasGeminiApiKey = initialGeminiApiKey.trim().isNotEmpty(),
+            geminiVoiceName = initialGeminiVoiceName
         )
     )
     val state: StateFlow<LoopPlaybackState> = _state.asStateFlow()
@@ -133,7 +150,7 @@ class SentenceLoopPlayer(
             _state.update {
                 it.copy(
                     isTtsReady = false,
-                    errorMessage = "Could not initialize Text-to-Speech engine."
+                    errorMessage = if (it.useGeminiVoice && it.hasGeminiApiKey) null else "Could not initialize Text-to-Speech engine."
                 )
             }
             return
@@ -176,7 +193,7 @@ class SentenceLoopPlayer(
             _state.update {
                 it.copy(
                     isTtsReady = false,
-                    errorMessage = "English TTS voice is not installed on this device."
+                    errorMessage = if (it.useGeminiVoice && it.hasGeminiApiKey) null else "English TTS voice is not installed on this device."
                 )
             }
             return
@@ -372,6 +389,18 @@ class SentenceLoopPlayer(
         }
     }
 
+    fun setGeminiConfig(enabled: Boolean, apiKey: String, voiceName: String) {
+        geminiApiKey = apiKey.trim()
+        _state.update {
+            it.copy(
+                useGeminiVoice = enabled,
+                hasGeminiApiKey = geminiApiKey.isNotEmpty(),
+                geminiVoiceName = voiceName,
+                errorMessage = null
+            )
+        }
+    }
+
     fun selectVoice(voiceName: String) {
         val engine = tts ?: return
         val voice = voiceMap[voiceName] ?: return
@@ -392,10 +421,33 @@ class SentenceLoopPlayer(
         stop()
         selectVoice(voiceName)
         loopJob = scope.launch {
-            speakAndWait(
+            speakWithDeviceTts(
                 text = "Hello! Let's practice speaking English naturally together.",
                 rate = _state.value.speechRate
             )
+        }
+    }
+
+    fun previewGeminiVoice(voiceName: String, apiKey: String) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            _state.update { it.copy(errorMessage = "Please enter your free Gemini API key first.") }
+            return
+        }
+        stop()
+        setGeminiConfig(enabled = true, apiKey = cleanKey, voiceName = voiceName)
+        loopJob = scope.launch {
+            _state.update { it.copy(isLoadingAudio = true, errorMessage = null) }
+            val result = geminiSynthesizer.getOrFetchWav(
+                text = "Hello! Let's practice speaking English naturally together.",
+                voiceName = voiceName,
+                apiKey = cleanKey
+            )
+            _state.update { it.copy(isLoadingAudio = false) }
+            when (result) {
+                is GeminiSynthResult.Success -> playWavAndWait(result.wavFile, _state.value.speechRate)
+                is GeminiSynthResult.Failure -> _state.update { it.copy(errorMessage = result.message) }
+            }
         }
     }
 
@@ -425,9 +477,11 @@ class SentenceLoopPlayer(
         loopJob = null
         pendingUtterances.clear()
         tts?.stop()
+        releaseActiveMediaPlayer()
         _state.update {
             it.copy(
                 isPlaying = false,
+                isLoadingAudio = false,
                 isPlaylistMode = false,
                 currentSentenceId = null,
                 currentSentenceText = "",
@@ -436,8 +490,23 @@ class SentenceLoopPlayer(
         }
     }
 
+    private fun releaseActiveMediaPlayer() {
+        try {
+            activeMediaPlayer?.apply {
+                if (isPlaying) stop()
+                release()
+            }
+        } catch (_: Exception) {
+            // Ignore state errors on release
+        } finally {
+            activeMediaPlayer = null
+        }
+    }
+
     private fun startLoop(sentences: List<SentenceItem>, playlistMode: Boolean) {
-        if (!_state.value.isTtsReady) {
+        val currentState = _state.value
+        val canUseGemini = currentState.useGeminiVoice && geminiApiKey.isNotEmpty()
+        if (!canUseGemini && !currentState.isTtsReady) {
             _state.update { it.copy(errorMessage = "Voice engine is still loading, please wait...") }
             return
         }
@@ -468,16 +537,7 @@ class SentenceLoopPlayer(
                         )
                     }
 
-                    val spokenOk = speakAndWait(sentence.englishText, _state.value.speechRate)
-                    if (!spokenOk && isActive) {
-                        val fallbackOffline = _state.value.availableVoices
-                            .firstOrNull { !it.isNetworkRequired }
-                        if (fallbackOffline != null && fallbackOffline.name != _state.value.selectedVoiceName) {
-                            selectVoice(fallbackOffline.name)
-                            speakAndWait(sentence.englishText, _state.value.speechRate)
-                        }
-                    }
-
+                    speakSentenceOnce(sentence.englishText, _state.value.speechRate)
                     onSentencePracticed(sentence.id)
 
                     if (!isActive) break
@@ -497,7 +557,86 @@ class SentenceLoopPlayer(
         }
     }
 
-    private suspend fun speakAndWait(text: String, rate: Float): Boolean =
+    private suspend fun speakSentenceOnce(text: String, rate: Float) {
+        val snapshot = _state.value
+        if (snapshot.useGeminiVoice && geminiApiKey.isNotEmpty()) {
+            _state.update { it.copy(isLoadingAudio = true) }
+            val result = geminiSynthesizer.getOrFetchWav(
+                text = text,
+                voiceName = snapshot.geminiVoiceName,
+                apiKey = geminiApiKey
+            )
+            _state.update { it.copy(isLoadingAudio = false) }
+
+            when (result) {
+                is GeminiSynthResult.Success -> {
+                    val played = playWavAndWait(result.wavFile, rate)
+                    if (played) return
+                }
+                is GeminiSynthResult.Failure -> {
+                    _state.update {
+                        it.copy(errorMessage = "${result.message} (Switched to phone voice)")
+                    }
+                }
+            }
+        }
+
+        if (_state.value.isTtsReady) {
+            val spokenOk = speakWithDeviceTts(text, rate)
+            if (!spokenOk) {
+                val fallbackOffline = _state.value.availableVoices
+                    .firstOrNull { !it.isNetworkRequired }
+                if (fallbackOffline != null && fallbackOffline.name != _state.value.selectedVoiceName) {
+                    selectVoice(fallbackOffline.name)
+                    speakWithDeviceTts(text, rate)
+                }
+            }
+        }
+    }
+
+    private suspend fun playWavAndWait(wavFile: File, rate: Float): Boolean =
+        suspendCancellableCoroutine { continuation ->
+            releaseActiveMediaPlayer()
+            val player = MediaPlayer()
+            activeMediaPlayer = player
+
+            try {
+                player.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                player.setDataSource(wavFile.absolutePath)
+                player.setOnCompletionListener {
+                    releaseActiveMediaPlayer()
+                    if (continuation.isActive) continuation.resume(true)
+                }
+                player.setOnErrorListener { _, _, _ ->
+                    releaseActiveMediaPlayer()
+                    if (continuation.isActive) continuation.resume(false)
+                    true
+                }
+                continuation.invokeOnCancellation {
+                    releaseActiveMediaPlayer()
+                }
+
+                player.prepare()
+                player.start()
+                if (rate != 1.0f) {
+                    try {
+                        player.playbackParams = PlaybackParams().setSpeed(rate)
+                    } catch (_: Exception) {
+                        // Some devices may ignore non-1.0f speed on certain audio codecs
+                    }
+                }
+            } catch (_: Exception) {
+                releaseActiveMediaPlayer()
+                if (continuation.isActive) continuation.resume(false)
+            }
+        }
+
+    private suspend fun speakWithDeviceTts(text: String, rate: Float): Boolean =
         suspendCancellableCoroutine { continuation ->
             val engine = tts
             if (engine == null) {

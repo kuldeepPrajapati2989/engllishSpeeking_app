@@ -39,6 +39,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.englishloop.app.model.SentenceItem
+import com.englishloop.app.tts.GeminiVoiceSynthesizer
 import com.englishloop.app.tts.LoopPlaybackState
 import com.englishloop.app.tts.SentenceLoopPlayer
 import com.englishloop.app.tts.VoiceOption
@@ -69,6 +71,7 @@ import com.englishloop.app.tts.VoiceOption
 fun SentenceLoopScreen(
     sentences: List<SentenceItem>,
     playbackState: LoopPlaybackState,
+    savedGeminiApiKey: String,
     onAddSentence: (english: String, meaning: String) -> Unit,
     onDeleteSentence: (SentenceItem) -> Unit,
     onPlaySingle: (SentenceItem) -> Unit,
@@ -79,7 +82,10 @@ fun SentenceLoopScreen(
     onSpeechRateChange: (Float) -> Unit,
     onSelectVoice: (String) -> Unit,
     onPreviewVoice: (String) -> Unit,
-    onOpenVoiceSettings: () -> Unit
+    onOpenVoiceSettings: () -> Unit,
+    onSaveGeminiConfig: (enabled: Boolean, apiKey: String, voiceName: String) -> Unit,
+    onPreviewGeminiVoice: (voiceName: String, apiKey: String) -> Unit,
+    onGetGeminiApiKey: () -> Unit
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
     var showVoiceDialog by remember { mutableStateOf(false) }
@@ -252,15 +258,17 @@ fun SentenceLoopScreen(
 
     if (showVoiceDialog) {
         VoicePickerDialog(
-            voices = playbackState.availableVoices,
-            selectedVoiceName = playbackState.selectedVoiceName,
-            isUsingGoogleEngine = playbackState.isUsingGoogleEngine,
-            onSelectVoice = { name ->
+            playbackState = playbackState,
+            savedGeminiApiKey = savedGeminiApiKey,
+            onSelectPhoneVoice = { name ->
                 onSelectVoice(name)
                 showVoiceDialog = false
             },
-            onPreviewVoice = onPreviewVoice,
+            onPreviewPhoneVoice = onPreviewVoice,
             onOpenVoiceSettings = onOpenVoiceSettings,
+            onSaveGeminiConfig = onSaveGeminiConfig,
+            onPreviewGeminiVoice = onPreviewGeminiVoice,
+            onGetGeminiApiKey = onGetGeminiApiKey,
             onDismiss = { showVoiceDialog = false }
         )
     }
@@ -315,6 +323,16 @@ private fun NowPlayingCard(
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onPrimaryContainer
             )
+            if (playbackState.isLoadingAudio) {
+                Spacer(Modifier.height(10.dp))
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Generating Gemini AI voice (cached offline after 1st play)...",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
         }
     }
 }
@@ -342,6 +360,21 @@ private fun LoopSettingsCard(
         1.15f to "1.15x Fast"
     )
 
+    val activeTitle = when {
+        playbackState.useGeminiVoice && playbackState.hasGeminiApiKey -> "Gemini AI Voice"
+        playbackState.useGeminiVoice -> "Gemini AI Voice (Setup Needed)"
+        playbackState.isUsingGoogleEngine -> "Phone Voice (Google Speech)"
+        else -> "Phone Voice"
+    }
+    val activeSubtitle = when {
+        playbackState.useGeminiVoice && playbackState.hasGeminiApiKey ->
+            "Gemini • ${playbackState.geminiVoiceName}"
+        playbackState.useGeminiVoice ->
+            "Tap Setup to paste free Gemini key"
+        else ->
+            playbackState.selectedVoiceLabel
+    }
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -355,29 +388,25 @@ private fun LoopSettingsCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (playbackState.isUsingGoogleEngine) {
-                            "Natural Voice (Google Speech)"
-                        } else {
-                            "Natural Voice"
-                        },
+                        text = activeTitle,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = playbackState.selectedVoiceLabel,
+                        text = activeSubtitle,
                         style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
                 Spacer(Modifier.width(8.dp))
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = onOpenVoicePicker,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 ) {
-                    Text("Change")
+                    Text(if (playbackState.useGeminiVoice && !playbackState.hasGeminiApiKey) "Setup" else "Gemini / Voice")
                 }
             }
 
@@ -564,85 +593,207 @@ private fun AddSentenceDialog(
 
 @Composable
 private fun VoicePickerDialog(
-    voices: List<VoiceOption>,
-    selectedVoiceName: String?,
-    isUsingGoogleEngine: Boolean,
-    onSelectVoice: (String) -> Unit,
-    onPreviewVoice: (String) -> Unit,
+    playbackState: LoopPlaybackState,
+    savedGeminiApiKey: String,
+    onSelectPhoneVoice: (String) -> Unit,
+    onPreviewPhoneVoice: (String) -> Unit,
     onOpenVoiceSettings: () -> Unit,
+    onSaveGeminiConfig: (enabled: Boolean, apiKey: String, voiceName: String) -> Unit,
+    onPreviewGeminiVoice: (voiceName: String, apiKey: String) -> Unit,
+    onGetGeminiApiKey: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    var useGeminiTab by remember {
+        mutableStateOf(playbackState.useGeminiVoice || savedGeminiApiKey.isBlank())
+    }
+    var apiKeyInput by remember { mutableStateOf(savedGeminiApiKey) }
+    var selectedGeminiVoice by remember { mutableStateOf(playbackState.geminiVoiceName) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Column {
-                Text("Choose Natural Voice")
-                Text(
-                    text = if (isUsingGoogleEngine) {
-                        "Tap play to test a voice. Online HD voices sound most human."
-                    } else {
-                        "Tap play to test available English voices."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Text("Voice Settings")
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = useGeminiTab,
+                        onClick = { useGeminiTab = true },
+                        label = { Text("Gemini AI Voice") }
+                    )
+                    FilterChip(
+                        selected = !useGeminiTab,
+                        onClick = { useGeminiTab = false },
+                        label = { Text("Phone Voice") }
+                    )
+                }
             }
         },
         text = {
-            if (voices.isEmpty()) {
+            if (useGeminiTab) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "No extra voices listed on this device yet.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Text(
-                        text = "Tap 'Download HD Voices' below to install Google Speech natural English voices.",
+                        text = "Uses real Gemini voices and caches each sentence offline after 1st play.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 360.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    items(voices, key = { it.name }) { voice ->
-                        val isSelected = voice.name == selectedVoiceName
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelectVoice(voice.name) }
-                        ) {
-                            Row(
+
+                    OutlinedTextField(
+                        value = apiKeyInput,
+                        onValueChange = { apiKeyInput = it },
+                        label = { Text("Gemini API Key") },
+                        placeholder = { Text("Paste AIza... key") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = onGetGeminiApiKey) {
+                            Text("Get Free Key ↗")
+                        }
+                        Text(
+                            text = "Stored only on your phone",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    if (playbackState.isLoadingAudio) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+
+                    playbackState.errorMessage?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(GeminiVoiceSynthesizer.GEMINI_VOICES, key = { it.id }) { preset ->
+                            val isSelected = preset.id == selectedGeminiVoice
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .clickable { selectedGeminiVoice = preset.id }
                             ) {
-                                RadioButton(
-                                    selected = isSelected,
-                                    onClick = { onSelectVoice(voice.name) }
-                                )
-                                Text(
-                                    text = voice.displayName,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                IconButton(onClick = { onPreviewVoice(voice.name) }) {
-                                    Icon(
-                                        imageVector = Icons.Default.PlayArrow,
-                                        contentDescription = "Test Voice",
-                                        tint = MaterialTheme.colorScheme.primary
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(
+                                        selected = isSelected,
+                                        onClick = { selectedGeminiVoice = preset.id }
                                     )
+                                    Text(
+                                        text = preset.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            selectedGeminiVoice = preset.id
+                                            onPreviewGeminiVoice(preset.id, apiKeyInput.trim())
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PlayArrow,
+                                            contentDescription = "Test Gemini Voice",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                val voices = playbackState.availableVoices
+                if (voices.isEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "No extra voices listed on this device yet.",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            text = "Tap 'Download HD Voices' below to install Google Speech natural English voices.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(voices, key = { it.name }) { voice ->
+                            val isSelected = voice.name == playbackState.selectedVoiceName
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onSaveGeminiConfig(false, apiKeyInput.trim(), selectedGeminiVoice)
+                                        onSelectPhoneVoice(voice.name)
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(
+                                        selected = isSelected,
+                                        onClick = {
+                                            onSaveGeminiConfig(false, apiKeyInput.trim(), selectedGeminiVoice)
+                                            onSelectPhoneVoice(voice.name)
+                                        }
+                                    )
+                                    Text(
+                                        text = voice.displayName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            onSaveGeminiConfig(false, apiKeyInput.trim(), selectedGeminiVoice)
+                                            onPreviewPhoneVoice(voice.name)
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PlayArrow,
+                                            contentDescription = "Test Voice",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -651,15 +802,39 @@ private fun VoicePickerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Done")
+            if (useGeminiTab) {
+                Button(
+                    onClick = {
+                        onSaveGeminiConfig(true, apiKeyInput.trim(), selectedGeminiVoice)
+                        onDismiss()
+                    },
+                    enabled = apiKeyInput.trim().isNotEmpty()
+                ) {
+                    Text("Use Gemini Voice")
+                }
+            } else {
+                Button(
+                    onClick = {
+                        onSaveGeminiConfig(false, apiKeyInput.trim(), selectedGeminiVoice)
+                        onDismiss()
+                    }
+                ) {
+                    Text("Use Phone Voice")
+                }
             }
         },
         dismissButton = {
-            TextButton(onClick = onOpenVoiceSettings) {
-                Text("Download HD Voices")
+            if (useGeminiTab) {
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
+            } else {
+                TextButton(onClick = onOpenVoiceSettings) {
+                    Text("Download HD Voices")
+                }
             }
         }
     )
 }
+
 
